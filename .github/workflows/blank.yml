@@ -1,36 +1,95 @@
-# This is a basic workflow to help you get started with Actions
-
-name: CI
-
-# Controls when the workflow will run
+name: Build Android APK
 on:
-  # Triggers the workflow on push or pull request events but only for the "main" branch
   push:
-    branches: [ "main" ]
-  pull_request:
-    branches: [ "main" ]
-
-  # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
 
-# A workflow run is made up of one or more jobs that can run sequentially or in parallel
 jobs:
-  # This workflow contains a single job called "build"
   build:
-    # The type of runner that the job will run on
+    name: Build Android APK
     runs-on: ubuntu-latest
-
-    # Steps represent a sequence of tasks that will be executed as part of the job
     steps:
-      # Checks-out your repository under $GITHUB_WORKSPACE, so your job can access it
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      # Runs a single command using the runners shell
-      - name: Run a one-line script
-        run: echo Hello, world!
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
 
-      # Runs a set of commands using the runners shell
-      - name: Run a multi-line script
+      - uses: chickensoft-games/setup-godot@v2
+        with:
+          version: 4.3.0
+          use-dotnet: false
+          include-templates: true
+
+      - name: Prepare project
         run: |
-          echo Add other actions to build,
-          echo test, and deploy your project.
+          if [ ! -f project.godot ]; then unzip -o ./*.zip; fi
+          test -f project.godot
+
+          python3 - <<'PY'
+          import re, pathlib
+          p = pathlib.Path('scenes/main.tscn')
+          s = p.read_text()
+          m = re.search(r'\[sub_resource.*?(?=\n\[node|\Z)', s, re.S)
+          first = s.find('[node')
+          if m and m.start() > first:
+              block = m.group(0).strip()
+              s = s[:m.start()] + s[m.end():]
+              s = s[:first] + block + '\n\n' + s[first:]
+              p.write_text(s)
+          g = pathlib.Path('project.godot')
+          t = g.read_text()
+          if 'import_etc2_astc' not in t:
+              t = t.replace('[rendering]', '[rendering]\ntextures/vram_compression/import_etc2_astc=true')
+              g.write_text(t)
+          PY
+
+          cat > export_presets.cfg <<'CFG'
+          [preset.0]
+          name="Android"
+          platform="Android"
+          runnable=true
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter="*.zip"
+          export_path="build/NeonStrike.apk"
+
+          [preset.0.options]
+          gradle_build/use_gradle_build=false
+          architectures/armeabi-v7a=true
+          architectures/arm64-v8a=true
+          package/unique_name="com.mekr.neonstrike"
+          package/name="NeonStrike FPS"
+          package/signed=true
+          screen/immersive_mode=true
+          CFG
+
+      - name: Configure Android export
+        run: |
+          keytool -genkeypair -keystore "$HOME/debug.keystore" -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          mkdir -p "$HOME/.config/godot"
+          cat > "$HOME/.config/godot/editor_settings-4.3.tres" <<CFG
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/debug_keystore = "$HOME/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          CFG
+
+      - name: Build APK
+        run: |
+          mkdir -p build
+          godot --headless --path . --import
+          godot --headless --path . --export-debug "Android" build/NeonStrike.apk
+          test -s build/NeonStrike.apk
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: NeonStrike-APK
+          path: build/NeonStrike.apk
+          if-no-files-found: error
+          
